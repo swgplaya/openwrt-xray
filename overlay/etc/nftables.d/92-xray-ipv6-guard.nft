@@ -1,5 +1,5 @@
 chain xray_ipv6_guard {
     type filter hook forward priority -1; policy accept;
 
-    iifname "br-lan" meta nfproto ipv6 counter reject with icmpv6 type admin-prohibited
+    iifname $xray_lan meta nfproto ipv6 counter reject with icmpv6 type admin-prohibited
 }

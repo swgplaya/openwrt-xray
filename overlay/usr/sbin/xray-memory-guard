@@ -44,15 +44,75 @@ cleanup() {
 xray_ready() {
     pidof xray >/dev/null || return 1
 
+    pidof dnsmasq >/dev/null || return 1
     netstat -ln 2>/dev/null | awk '
-        $1 == "tcp" && $4 == "127.0.0.1:12345" &&
-        $6 == "LISTEN" { tcp=1 }
-        $1 == "udp" && $4 == "127.0.0.1:12345" { udp=1 }
-        END { exit !(tcp && udp) }
+        $4 ~ /^127\.0\.0\.1:(12345|1053|1054)$/ ||
+        $4 ~ /^(127\.0\.0\.1|0\.0\.0\.0):53$/ {
+            if ($1 == "tcp" && $6 == "LISTEN") tcp[$4]=1
+            if ($1 == "udp") udp[$4]=1
+        }
+        END {
+            for (addr in tcp) if (udp[addr]) {
+                if (addr ~ /:53$/) dns=1
+                else ports++
+            }
+            exit !(dns && ports == 3)
+        }
     '
 }
 
+network_ready() {
+    [ -d /sys/class/net/br-lan ] || return 1
+    [ "$(uci -q get 'firewall.@defaults[0].flow_offloading')" = 0 ] || return 1
+    [ "$(uci -q get 'firewall.@defaults[0].flow_offloading_hw')" = 0 ] || return 1
+    [ "$(uci -q get 'dhcp.@dnsmasq[0].noresolv')" = 1 ] || return 1
+    servers=$(uci -q get 'dhcp.@dnsmasq[0].server') || return 1
+    printf '%s\n' "$servers" | awk '
+        NF == 3 {
+            for (i=1; i<=NF; i++) {
+                if ($i == "127.0.0.1#1054") upstream++
+                else if ($i ~ /^\/[a-zA-Z0-9.-]+\.[a-zA-Z0-9-]+\/9\.9\.9\.9$/ &&
+                         !seen[tolower($i)]++) bootstrap++
+            }
+        }
+        END { exit !(NR == 1 && upstream == 1 && bootstrap == 2) }
+    ' || return 1
+
+    rules=$(ip -4 rule show) || return 1
+    printf '%s\n' "$rules" | awk '
+        $1 == "10000:" {
+            count++
+            ok = (NF == 7 && $2 == "from" && $3 == "all" &&
+                  $4 == "fwmark" && $5 == "0x100/0x100" &&
+                  $6 == "lookup" && $7 == "100")
+        }
+        END { exit !(count == 1 && ok) }
+    ' || return 1
+    routes=$(ip -4 route show table 100) || return 1
+    printf '%s\n' "$routes" | awk '
+        NR == 1 && $1 == "local" && $2 == "default" &&
+        $3 == "dev" && $4 == "lo" { ok=1 }
+        END { exit !(NR == 1 && ok) }
+    ' || return 1
+
+    lookup=$(ip -4 route get 192.0.2.1 mark 0x101) || return 1
+    case "$lookup" in
+        "local 192.0.2.1 dev lo "*) ;;
+        *) return 1 ;;
+    esac
+
+    nft -f - >/dev/null 2>&1 <<'NFT'
+list chain inet fw4 xray_prerouting
+list chain inet fw4 xray_forward
+list chain inet fw4 xray_dns_redirect
+list chain inet fw4 xray_dns_output
+list chain inet fw4 xray_ipv6_guard
+list set inet fw4 xray_ready
+NFT
+}
+
 open_gate() {
+    network_ready || return 1
     nft -f - 2>/dev/null <<'NFT'
 flush set inet fw4 xray_ready
 add element inet fw4 xray_ready { "br-lan" timeout 20s }

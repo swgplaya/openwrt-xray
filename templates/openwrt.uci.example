@@ -1,0 +1,38 @@
+# /etc/config/network — добавить, сохранив системный loopback с dev lo
+config rule 'xray_mark'
+    option priority '10000'
+    option mark '0x100/0x100'
+    option lookup '100'
+
+config route 'xray_local'
+    option interface 'loopback'
+    option type 'local'
+    option target '0.0.0.0/0'
+    option table '100'
+
+# В существующих interface wan и wan6 (и прочих uplink)
+# option peerdns '0'
+
+# /etc/config/firewall — поля существующей секции defaults
+config defaults
+    option flow_offloading '0'
+    option flow_offloading_hw '0'
+    option forward 'REJECT'
+
+# /etc/config/dhcp — единственная секция dnsmasq, заменить весь список server
+config dnsmasq
+    option port '53'
+    option noresolv '1'
+    option localuse '1'
+    list server '127.0.0.1#1054'
+    list server '/__BOOTSTRAP_1__/9.9.9.9'
+    list server '/__BOOTSTRAP_2__/9.9.9.9'
+
+# /etc/config/xray — штатный пакет, не включать до проверки
+config xray 'enabled'
+    option enabled '0'
+
+config xray 'config'
+    list conffiles '/etc/xray/config.json'
+    option datadir '/usr/share/xray'
+    option format 'json'

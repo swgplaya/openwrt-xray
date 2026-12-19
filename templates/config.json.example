@@ -1,0 +1,271 @@
+{
+  "log": {
+    "loglevel": "warning"
+  },
+  "inbounds": [
+    {
+      "tag": "test-1",
+      "listen": "127.0.0.1",
+      "port": 1081,
+      "protocol": "socks",
+      "settings": {
+        "auth": "noauth",
+        "udp": false
+      }
+    },
+    {
+      "tag": "test-2",
+      "listen": "127.0.0.1",
+      "port": 1082,
+      "protocol": "socks",
+      "settings": {
+        "auth": "noauth",
+        "udp": false
+      }
+    },
+    {
+      "tag": "auto",
+      "listen": "127.0.0.1",
+      "port": 1080,
+      "protocol": "socks",
+      "settings": {
+        "auth": "noauth",
+        "udp": false
+      }
+    },
+    {
+      "tag": "transparent",
+      "listen": "127.0.0.1",
+      "port": 12345,
+      "protocol": "tunnel",
+      "settings": {
+        "allowedNetwork": "tcp,udp",
+        "followRedirect": true
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ],
+        "routeOnly": true
+      },
+      "streamSettings": {
+        "sockopt": {
+          "tproxy": "tproxy"
+        }
+      }
+    },
+    {
+      "tag": "dns-tunnel",
+      "listen": "127.0.0.1",
+      "port": 1053,
+      "protocol": "tunnel",
+      "settings": {
+        "allowedNetwork": "tcp,udp",
+        "rewriteAddress": "9.9.9.9",
+        "rewritePort": 53
+      }
+    },
+    {
+      "tag": "dns-roscom",
+      "listen": "127.0.0.1",
+      "port": 1054,
+      "protocol": "tunnel",
+      "settings": {
+        "allowedNetwork": "tcp,udp",
+        "rewriteAddress": "9.9.9.9",
+        "rewritePort": 53
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "tag": "server-1",
+      "protocol": "vless",
+      "settings": {
+        "address": "__HOST_1__",
+        "port": "__PORT_1__",
+        "id": "__UUID_1__",
+        "encryption": "none"
+      },
+      "streamSettings": {
+        "network": "xhttp",
+        "security": "tls",
+        "tlsSettings": {
+          "serverName": "__SNI_1__"
+        },
+        "xhttpSettings": {
+          "path": "__PATH_1__"
+        }
+      }
+    },
+    {
+      "tag": "server-2",
+      "protocol": "vless",
+      "settings": {
+        "address": "__HOST_2__",
+        "port": "__PORT_2__",
+        "id": "__UUID_2__",
+        "encryption": "none"
+      },
+      "streamSettings": {
+        "network": "xhttp",
+        "security": "tls",
+        "tlsSettings": {
+          "serverName": "__SNI_2__"
+        },
+        "xhttpSettings": {
+          "path": "__PATH_2__"
+        }
+      }
+    },
+    {
+      "tag": "direct",
+      "protocol": "freedom"
+    },
+    {
+      "tag": "block",
+      "protocol": "blackhole"
+    },
+    {
+      "tag": "dns-handler",
+      "protocol": "dns",
+      "settings": {
+        "rewriteAddress": "127.0.0.1",
+        "rewritePort": 1053,
+        "rules": [
+          { "action": "hijack", "qType": "1,28" },
+          { "action": "direct" }
+        ]
+      }
+    }
+  ],
+  "dns": {
+    "tag": "dns_out",
+    "disableFallbackIfMatch": true,
+    "servers": [
+      {
+        "address": "https://77.88.8.8/dns-query",
+        "domains": ["ext:roscom-geosite.dat:category-ru"],
+        "skipFallback": true
+      },
+      {
+        "address": "https://8.8.8.8/dns-query"
+      }
+    ]
+  },
+  "routing": {
+    "domainStrategy": "IPIfNonMatch",
+    "balancers": [
+      {
+        "tag": "failover",
+        "selector": ["server-2"],
+        "strategy": {
+          "type": "leastPing"
+        },
+        "fallbackTag": "server-1"
+      }
+    ],
+    "rules": [
+      {
+        "type": "field",
+        "inboundTag": ["dns-roscom"],
+        "outboundTag": "dns-handler"
+      },
+      {
+        "type": "field",
+        "inboundTag": ["dns_out"],
+        "ip": ["77.88.8.8"],
+        "outboundTag": "direct"
+      },
+      {
+        "type": "field",
+        "inboundTag": ["dns_out"],
+        "balancerTag": "failover"
+      },
+      {
+        "type": "field",
+        "inboundTag": ["test-1"],
+        "outboundTag": "server-1"
+      },
+      {
+        "type": "field",
+        "inboundTag": ["test-2"],
+        "outboundTag": "server-2"
+      },
+      {
+        "type": "field",
+        "inboundTag": ["auto"],
+        "balancerTag": "failover"
+      },
+      {
+        "type": "field",
+        "inboundTag": ["dns-tunnel"],
+        "balancerTag": "failover"
+      },
+      {
+        "type": "field",
+        "inboundTag": ["transparent"],
+        "domain": [
+          "ext:roscom-geosite.dat:win-spy",
+          "ext:roscom-geosite.dat:torrent",
+          "ext:roscom-geosite.dat:category-ads"
+        ],
+        "outboundTag": "block"
+      },
+      {
+        "type": "field",
+        "inboundTag": ["transparent"],
+        "domain": [
+          "ext:roscom-geosite.dat:google-play",
+          "ext:roscom-geosite.dat:github",
+          "ext:roscom-geosite.dat:twitch-ads",
+          "ext:roscom-geosite.dat:youtube",
+          "ext:roscom-geosite.dat:telegram"
+        ],
+        "balancerTag": "failover"
+      },
+      {
+        "type": "field",
+        "inboundTag": ["transparent"],
+        "domain": [
+          "ext:roscom-geosite.dat:private",
+          "ext:roscom-geosite.dat:category-ru",
+          "ext:roscom-geosite.dat:whitelist",
+          "ext:roscom-geosite.dat:microsoft",
+          "ext:roscom-geosite.dat:apple",
+          "ext:roscom-geosite.dat:epicgames",
+          "ext:roscom-geosite.dat:riot",
+          "ext:roscom-geosite.dat:escapefromtarkov",
+          "ext:roscom-geosite.dat:steam",
+          "ext:roscom-geosite.dat:twitch",
+          "ext:roscom-geosite.dat:pinterest",
+          "ext:roscom-geosite.dat:faceit"
+        ],
+        "outboundTag": "direct"
+      },
+      {
+        "type": "field",
+        "inboundTag": ["transparent"],
+        "ip": [
+          "ext:roscom-geoip.dat:private",
+          "ext:roscom-geoip.dat:direct"
+        ],
+        "outboundTag": "direct"
+      },
+      {
+        "type": "field",
+        "inboundTag": ["transparent"],
+        "network": "tcp,udp",
+        "balancerTag": "failover"
+      }
+    ]
+  },
+  "observatory": {
+    "subjectSelector": ["server-2"],
+    "probeURL": "https://www.google.com/generate_204",
+    "probeInterval": "60s",
+    "enableConcurrency": false
+  }
+}

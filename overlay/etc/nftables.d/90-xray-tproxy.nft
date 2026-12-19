@@ -1,26 +1,28 @@
 chain xray_prerouting {
     type filter hook prerouting priority mangle + 1; policy accept;
 
-    iifname != "br-lan" return
+    iifname != $xray_lan return
     meta nfproto != ipv4 return
-    meta mark & 0x100 == 0x100 return
 
     fib daddr type local return
     meta l4proto { tcp, udp } th dport 53 return
 
-    ip daddr {
-        0.0.0.0/8,
-        10.0.0.0/8,
-        100.64.0.0/10,
-        127.0.0.0/8,
-        169.254.0.0/16,
-        172.16.0.0/12,
-        192.168.0.0/16,
-        224.0.0.0/3
-    } return
+    ip daddr $xray_bypass return
 
     meta l4proto { tcp, udp } iifname != @xray_ready counter drop
     meta l4proto tcp tproxy ip to 127.0.0.1:12345 meta mark set meta mark | 0x100 counter accept
     meta l4proto udp tproxy ip to 127.0.0.1:12345 meta mark set meta mark | 0x100 counter accept
+    meta l4proto { tcp, udp } counter drop
+}
+
+chain xray_forward {
+    type filter hook forward priority -1; policy accept;
+
+    iifname != $xray_lan return
+    meta nfproto != ipv4 return
+    meta l4proto { tcp, udp } th dport 53 counter drop
+    meta l4proto { tcp, udp } ct original proto-dst 53 counter drop
+    meta mark & 0x100 != 0 counter drop
+    ip daddr $xray_bypass ct original ip daddr $xray_bypass return
     meta l4proto { tcp, udp } counter drop
 }
