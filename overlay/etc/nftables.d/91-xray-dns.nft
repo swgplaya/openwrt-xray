@@ -1,0 +1,9 @@
+chain xray_dns_redirect {
+    type nat hook prerouting priority dstnat - 1; policy accept;
+
+    iifname != "br-lan" return
+    meta nfproto != ipv4 return
+    fib daddr type local return
+
+    meta l4proto { tcp, udp } th dport 53 counter redirect to :53
+}

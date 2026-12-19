@@ -1,0 +1,5 @@
+set xray_ready {
+    type ifname
+    flags timeout
+    timeout 20s
+}

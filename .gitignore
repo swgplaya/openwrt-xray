@@ -1,0 +1,27 @@
+# IDE
+.idea/
+.vscode/
+
+# Secrets
+.env
+.env.*
+subscription.url
+config.json
+*.pem
+*.key
+primary.address
+
+# Runtime
+*.log
+*.pid
+*.lock
+*.tmp
+
+# Backups and archives
+*.bak
+*.previous
+*.pre-*
+*.tar.gz
+
+# External geodata
+*.dat

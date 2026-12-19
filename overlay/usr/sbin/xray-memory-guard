@@ -1,0 +1,186 @@
+#!/bin/sh
+
+WARN=16384
+WARN_CLEAR=18432
+CRITICAL=8192
+EMERGENCY=4096
+
+CRITICAL_DELAY=20
+RESTART_COOLDOWN=300
+EMERGENCY_COOLDOWN=60
+
+LOCK=/tmp/xray-subscription.lock
+STAMP=/tmp/xray-guard.last-restart
+
+STATE=closed
+MEM_STATE=normal
+CRITICAL_SINCE=-1
+LOCK_OWNED=0
+LAST_RESTART=-300
+
+if [ -r "$STAMP" ]; then
+    read -r LAST_RESTART < "$STAMP"
+    case "$LAST_RESTART" in
+        ''|*[!0-9]*) LAST_RESTART=-300 ;;
+    esac
+fi
+
+close_gate() {
+    nft flush set inet fw4 xray_ready 2>/dev/null || true
+}
+
+release_lock() {
+    if [ "$LOCK_OWNED" -eq 1 ]; then
+        rmdir "$LOCK" 2>/dev/null
+        LOCK_OWNED=0
+    fi
+}
+
+cleanup() {
+    close_gate
+    release_lock
+}
+
+xray_ready() {
+    pidof xray >/dev/null || return 1
+
+    netstat -ln 2>/dev/null | awk '
+        $1 == "tcp" && $4 == "127.0.0.1:12345" &&
+        $6 == "LISTEN" { tcp=1 }
+        $1 == "udp" && $4 == "127.0.0.1:12345" { udp=1 }
+        END { exit !(tcp && udp) }
+    '
+}
+
+open_gate() {
+    nft -f - 2>/dev/null <<'NFT'
+flush set inet fw4 xray_ready
+add element inet fw4 xray_ready { "br-lan" timeout 20s }
+NFT
+}
+
+trap 'exit 0' TERM INT HUP
+trap cleanup EXIT
+
+logger -t xray-guard "V3 started"
+
+while true; do
+    AVAILABLE=-1
+
+    while read -r KEY VALUE REST; do
+        if [ "$KEY" = "MemAvailable:" ]; then
+            AVAILABLE="$VALUE"
+            break
+        fi
+    done < /proc/meminfo
+
+    case "$AVAILABLE" in
+        -1) ;;
+        ''|*[!0-9]*) AVAILABLE=-1 ;;
+    esac
+
+    read -r UP REST < /proc/uptime
+    NOW=${UP%%.*}
+
+    if [ -f /tmp/xray-guard.pause ] ||
+       [ -d "$LOCK" ] ||
+       ! xray_ready; then
+
+        if [ "$STATE" = "open" ]; then
+            logger -t xray-guard \
+                "CLOSED: paused, updating or not ready"
+        fi
+
+        close_gate
+        STATE=closed
+        CRITICAL_SINCE=-1
+        sleep 5
+        continue
+    fi
+
+    if [ "$AVAILABLE" -lt 0 ]; then
+        LEVEL=unknown
+    elif [ "$AVAILABLE" -lt "$EMERGENCY" ]; then
+        LEVEL=emergency
+    elif [ "$AVAILABLE" -lt "$CRITICAL" ]; then
+        LEVEL=critical
+    elif [ "$AVAILABLE" -lt "$WARN" ] ||
+         { [ "$MEM_STATE" != normal ] &&
+           [ "$MEM_STATE" != unknown ] &&
+           [ "$AVAILABLE" -lt "$WARN_CLEAR" ]; }; then
+        LEVEL=warning
+    else
+        LEVEL=normal
+    fi
+
+    if [ "$LEVEL" != "$MEM_STATE" ]; then
+        logger -t xray-guard \
+            "MEMORY: $LEVEL RAM=${AVAILABLE}KiB"
+        MEM_STATE=$LEVEL
+    fi
+
+    RESTART=0
+    ELAPSED=$((NOW - LAST_RESTART))
+
+    if [ "$AVAILABLE" -ge 0 ] &&
+       [ "$AVAILABLE" -lt "$CRITICAL" ]; then
+
+        if [ "$CRITICAL_SINCE" -lt 0 ]; then
+            CRITICAL_SINCE=$NOW
+        fi
+
+        if [ "$AVAILABLE" -lt "$EMERGENCY" ] &&
+           [ "$ELAPSED" -ge "$EMERGENCY_COOLDOWN" ]; then
+            RESTART=1
+
+        elif [ $((NOW - CRITICAL_SINCE)) -ge "$CRITICAL_DELAY" ] &&
+             [ "$ELAPSED" -ge "$RESTART_COOLDOWN" ]; then
+            RESTART=1
+        fi
+
+    else
+        CRITICAL_SINCE=-1
+    fi
+
+    if [ "$RESTART" -eq 1 ] &&
+       mkdir "$LOCK" 2>/dev/null; then
+
+        LOCK_OWNED=1
+        LAST_RESTART=$NOW
+        CRITICAL_SINCE=-1
+
+        printf '%s\n' "$NOW" > "$STAMP"
+
+        close_gate
+        STATE=closed
+
+        logger -t xray-guard \
+            "RECOVERY: restarting Xray, RAM=${AVAILABLE}KiB"
+
+        if /etc/init.d/xray restart; then
+            logger -t xray-guard "RECOVERY: restart completed"
+        else
+            logger -t xray-guard "RECOVERY: restart failed"
+        fi
+
+        release_lock
+
+    elif [ -d "$LOCK" ]; then
+        close_gate
+        STATE=closed
+
+    elif open_gate; then
+
+        if [ "$STATE" != "open" ]; then
+            logger -t xray-guard "OPEN: RAM=${AVAILABLE}KiB"
+        fi
+
+        STATE=open
+
+    else
+        close_gate
+        STATE=closed
+    fi
+
+    sleep 5
+done
